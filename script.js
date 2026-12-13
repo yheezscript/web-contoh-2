@@ -1,599 +1,302 @@
-const KEY = 'etalase_minimal_v3';
-let storageBlocked = false;
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Etalase Akun</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
 
-function safeGet(k) {
-  try {
-    return window.localStorage.getItem(k);
-  } catch (e) {
-    storageBlocked = true;
-    return null;
-  }
-}
-
-function safeSet(k, v) {
-  try {
-    window.localStorage.setItem(k, v);
-    return true;
-  } catch (e) {
-    storageBlocked = true;
-    return false;
-  }
-}
-
-function getDefaultData() {
-  return {
-    settings: {
-      name: 'Etalase Akun',
-      tagline: 'Katalog digital & pembayaran langsung di website',
-      footer: '© 2026 Etalase Akun • Pembayaran Resmi Lewat Website',
-      pass: 'admin123',
-      accent: '#6366f1'
-    },
-    etalase: [
-      { id: 1, name: 'Etalase Utama', desc: 'Koleksi akun pilihan siap pakai' },
-      { id: 2, name: 'Etalase Promo', desc: 'Penawaran spesial harga hemat' }
-    ],
-    products: [
-      {
-        id: 101,
-        etalaseId: 1,
-        title: 'Akun Game Rank Mythic',
-        cat: 'Mobile Legends',
-        price: 150000,
-        cap: '• Rank Mythic Honor\n• 110+ Skin & Hero Lengkap\n• Bind email aman (siap ganti)\n• Garansi penuh',
-        status: 'ready',
-        img: ''
-      },
-      {
-        id: 102,
-        etalaseId: 2,
-        title: 'Akun Starter Hemat',
-        cat: 'Game',
-        price: 50000,
-        cap: '• Cocok untuk akun kedua\n• Login bersih & siap pakai',
-        status: 'ready',
-        img: ''
-      }
-    ],
-    payments: [
-      {
-        id: 1,
-        name: 'DANA / E-Wallet',
-        num: '081234567890',
-        owner: 'Nama Toko Kamu',
-        cap: 'Transfer sesuai total harga, lalu unggah bukti transfer & klik Konfirmasi Pembayaran.',
-        img: ''
-      }
-    ],
-    orders: []
-  };
-}
-
-let db = null;
-try {
-  db = JSON.parse(safeGet(KEY) || 'null');
-} catch (e) {
-  db = null;
-}
-if (!db || !db.settings) db = getDefaultData();
-
-let admin = false;
-let activeEtalaseFilter = 'all';
-let tmpImg = {};
-let currentCheckoutProdId = null;
-let lastInvoiceText = '';
-let toastTimer = null;
-
-const $ = id => document.getElementById(id);
-const rp = n => 'Rp ' + Number(n || 0).toLocaleString('id-ID');
-const esc = s => String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const ph = 'data:image/svg+xml;utf8,' + encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect fill="#0d1017" width="100%" height="100%"/><text x="50%" y="50%" fill="#475569" text-anchor="middle" font-family="sans-serif" font-size="16">Tanpa Gambar</text></svg>'
-);
-
-function showToast(msg) {
-  const t = $('toast');
-  if (!t) return;
-  t.textContent = msg;
-  t.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
-}
-
-function copyText(text, successMsg) {
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(() => {
-      showToast(successMsg);
-    }).catch(() => fallbackCopy(text, successMsg));
-  } else {
-    fallbackCopy(text, successMsg);
-  }
-}
-
-function fallbackCopy(text, successMsg) {
-  const ta = document.createElement('textarea');
-  ta.value = text;
-  ta.style.position = 'fixed';
-  ta.style.opacity = '0';
-  document.body.appendChild(ta);
-  ta.select();
-  try {
-    document.execCommand('copy');
-    showToast(successMsg);
-  } catch (e) {
-    showToast('Gagal menyalin otomatis, silakan salin manual.');
-  }
-  document.body.removeChild(ta);
-}
-
-function askConfirm(message, onConfirm) {
-  $('confirmMsg').textContent = message;
-  $('confirmYesBtn').onclick = () => {
-    closeM('mConfirm');
-    onConfirm();
-  };
-  $('mConfirm').classList.add('show');
-}
-
-function save() {
-  const ok = safeSet(KEY, JSON.stringify(db));
-  if (!ok && !storageBlocked) {
-    showToast('Penyimpanan penuh! Hapus pesanan lama atau kecilkan gambar.');
-  }
-}
-
-function applyTheme() {
-  const accent = (db.settings && db.settings.accent) || '#6366f1';
-  document.documentElement.style.setProperty('--accent', accent);
-}
-
-function render() {
-  applyTheme();
-  const s = db.settings;
-  $('storeName').textContent = s.name;
-  $('storeTagline').textContent = s.tagline || '';
-  $('footer').textContent = s.footer;
-  document.title = s.name;
-
-  const pendingCount = (db.orders || []).filter(o => o.status === 'pending').length;
-  $('headerOrderBadge').textContent = pendingCount;
-  $('ordersBadge').textContent = pendingCount;
-
-  if (storageBlocked) {
-    $('storageNotice').style.display = 'block';
-  }
-
-  const tabsHtml = [
-    `<button type="button" class="tab ${activeEtalaseFilter === 'all' ? 'active' : ''}" onclick="setFilter('all')">Semua Etalase (${db.products.length})</button>`,
-    ...db.etalase.map(e => {
-      const count = db.products.filter(p => p.etalaseId === e.id).length;
-      return `<button type="button" class="tab ${activeEtalaseFilter === e.id ? 'active' : ''}" onclick="setFilter(${e.id})">${esc(e.name)} (${count})</button>`;
-    })
-  ].join('');
-  $('etalaseTabs').innerHTML = tabsHtml;
-
-  const q = $('q').value.toLowerCase().trim();
-  const sortMode = $('sortSelect').value;
-  const visibleEtalase = activeEtalaseFilter === 'all'
-    ? db.etalase
-    : db.etalase.filter(e => e.id === activeEtalaseFilter);
-
-  if (!visibleEtalase.length) {
-    $('etalaseContainer').innerHTML = '<div class="empty">Belum ada etalase. Buka menu <b>⚙️ Pengaturan</b> → Login Admin lalu klik <b>+ Tambah Etalase</b>.</div>';
-    return;
-  }
-
-  $('etalaseContainer').innerHTML = visibleEtalase.map(e => {
-    let prods = db.products.filter(p =>
-      p.etalaseId === e.id &&
-      (p.title + ' ' + p.cat + ' ' + p.cap).toLowerCase().includes(q)
-    );
-
-    if (sortMode === 'cheap') {
-      prods = [...prods].sort((a, b) => a.price - b.price);
-    } else if (sortMode === 'expensive') {
-      prods = [...prods].sort((a, b) => b.price - a.price);
-    }
-
-    return `
-      <section class="etalase-section">
-        <div class="etalase-head">
-          <div>
-            <div class="etalase-title-wrap">
-              <h2>${esc(e.name)}</h2>
-              <span class="pill-count">${prods.length} produk</span>
-            </div>
-            ${e.desc ? `<div class="etalase-desc">${esc(e.desc)}</div>` : ''}
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button type="button" class="admin sm" onclick="openProd(null, ${e.id})">+ Produk di Sini</button>
-            <button type="button" class="admin sec sm" onclick="openEtalase(${e.id})">Edit Etalase</button>
-            <button type="button" class="admin red sm" onclick="delEtalase(${e.id})">Hapus Etalase</button>
-          </div>
-        </div>
-
-        ${prods.length ? `
-          <div class="grid">
-            ${prods.map(p => `
-              <div class="card">
-                <div class="card-img-wrap">
-                  <img src="${p.img || ph}" onclick="zoom(this.src)" alt="${esc(p.title)}">
-                  <span class="status-badge ${p.status}">${p.status === 'sold' ? 'SOLD' : 'READY'}</span>
-                </div>
-                <div class="b">
-                  ${p.cat ? `<span class="cat-tag">${esc(p.cat)}</span>` : ''}
-                  <div class="card-title">${esc(p.title)}</div>
-                  <div class="price">${rp(p.price)}</div>
-                  <div class="cap">${esc(p.cap)}</div>
-                  <div class="row">
-                    ${p.status === 'ready'
-                      ? `<button type="button" class="green" onclick="openCheckout(${p.id})">Beli Sekarang</button>`
-                      : `<button type="button" class="sec" disabled style="opacity:0.5;cursor:not-allowed">Terjual</button>`}
-                    <button type="button" class="admin sec sm" onclick="openProd(${p.id})">Edit</button>
-                    <button type="button" class="admin red sm" onclick="delProd(${p.id})">Hapus</button>
-                  </div>
-                </div>
-              </div>
-            `).join('')}
-          </div>
-        ` : `<div class="empty">Belum ada produk di <b>${esc(e.name)}</b>.</div>`}
-      </section>
-    `;
-  }).join('');
-}
-
-function setFilter(val) {
-  activeEtalaseFilter = val;
-  render();
-}
-
-// === MENU PENGATURAN & LOGIN ADMIN ===
-function openSettingsMenu() {
-  $('loginErr').style.display = 'none';
-  $('loginPass').value = '';
-  $('trackResult').innerHTML = '';
-
-  if (admin) {
-    $('adminLoginSection').style.display = 'none';
-    $('adminPanelSection').style.display = 'block';
-    const s = db.settings;
-    $('sName').value = s.name || '';
-    $('sTagline').value = s.tagline || '';
-    $('sFoot').value = s.footer || '';
-    $('sPass').value = s.pass || '';
-    $('sAccent').value = s.accent || '#6366f1';
-  } else {
-    $('adminLoginSection').style.display = 'block';
-    $('adminPanelSection').style.display = 'none';
-  }
-
-  $('mSettings').classList.add('show');
-}
-
-function submitLogin() {
-  const inputPass = $('loginPass').value.trim();
-  const realPass = String(db.settings.pass || 'admin123').trim();
-  if (inputPass !== realPass) {
-    $('loginErr').style.display = 'block';
-    return;
-  }
-  admin = true;
-  document.body.classList.add('isadmin');
-  $('loginErr').style.display = 'none';
-  openSettingsMenu();
-  render();
-  showToast('Berhasil masuk sebagai Admin');
-}
-
-function logoutAdmin() {
-  admin = false;
-  document.body.classList.remove('isadmin');
-  openSettingsMenu();
-  render();
-  showToast('Keluar dari mode Admin');
-}
-
-function saveSet() {
-  db.settings = {
-    name: $('sName').value.trim() || 'Etalase Akun',
-    tagline: $('sTagline').value.trim(),
-    footer: $('sFoot').value.trim(),
-    pass: $('sPass').value.trim() || 'admin123',
-    accent: $('sAccent').value
-  };
-  save();
-  render();
-  showToast('Pengaturan website berhasil disimpan');
-}
-
-function resetDefaultData() {
-  askConfirm('Kembalikan semua etalase, produk, dan pengaturan ke bawaan awal?', () => {
-    db = getDefaultData();
-    activeEtalaseFilter = 'all';
-    save();
-    openSettingsMenu();
-    render();
-    showToast('Data berhasil direset ke awal');
-  });
-}
-
-// === LACAK PESANAN ===
-function trackOrder() {
-  const code = $('trackCodeInput').value.trim().toUpperCase();
-  if (!code) return showToast('Masukkan kode pesanan terlebih dahulu');
-  const found = (db.orders || []).find(o => o.code.toUpperCase() === code);
-  if (!found) {
-    $('trackResult').innerHTML = `<div style="font-size:12px;color:#fca5a5;padding:8px;background:var(--danger-bg);border-radius:8px">Kode pesanan <b>${esc(code)}</b> tidak ditemukan.</div>`;
-    return;
-  }
-  $('trackResult').innerHTML = `
-    <div class="invoice-box" style="margin:6px 0 0;padding:12px">
-      <div class="invoice-row"><span>Kode</span><b>${esc(found.code)}</b></div>
-      <div class="invoice-row"><span>Produk</span><b>${esc(found.productTitle)}</b></div>
-      <div class="invoice-row"><span>Total</span><b style="color:var(--emerald)">${rp(found.price)}</b></div>
-      <div class="invoice-row"><span>Status</span><b>${found.status === 'done' ? '✅ Lunas / Selesai' : '⏳ Menunggu Verifikasi'}</b></div>
+<header>
+  <div class="header-inner">
+    <div class="brand">
+      <h1 id="storeName">Etalase Akun</h1>
+      <p id="storeTagline">Katalog digital & pembayaran langsung di website</p>
     </div>
-  `;
-}
-
-// === KELOLA ETALASE ===
-function openEtalase(id) {
-  const e = db.etalase.find(x => x.id === id) || {};
-  $('mEtalaseTitle').textContent = id ? 'Edit Etalase' : 'Tambah Etalase Baru';
-  $('eId').value = e.id || '';
-  $('eName').value = e.name || '';
-  $('eDesc').value = e.desc || '';
-  $('mEtalase').classList.add('show');
-}
-
-function saveEtalase() {
-  const id = +$('eId').value;
-  const name = $('eName').value.trim();
-  const desc = $('eDesc').value.trim();
-  if (!name) return showToast('Nama etalase wajib diisi!');
-
-  if (id) {
-    const idx = db.etalase.findIndex(x => x.id === id);
-    if (idx > -1) db.etalase[idx] = { id, name, desc };
-  } else {
-    db.etalase.push({ id: Date.now(), name, desc });
-  }
-  save();
-  render();
-  closeM('mEtalase');
-  showToast('Etalase berhasil disimpan');
-}
-
-function delEtalase(id) {
-  const target = db.etalase.find(x => x.id === id);
-  if (!target) return;
-  const count = db.products.filter(p => p.etalaseId === id).length;
-  const msg = count > 0
-    ? `Hapus "${target.name}" beserta ${count} produk di dalamnya?`
-    : `Hapus etalase "${target.name}"?`;
-
-  askConfirm(msg, () => {
-    db.etalase = db.etalase.filter(x => x.id !== id);
-    db.products = db.products.filter(p => p.etalaseId !== id);
-    if (activeEtalaseFilter === id) activeEtalaseFilter = 'all';
-    save();
-    render();
-    showToast('Etalase dihapus');
-  });
-}
-
-// === KELOLA PRODUK ===
-function openProd(id, defaultEtalaseId) {
-  if (!db.etalase.length) {
-    showToast('Buat minimal 1 etalase terlebih dahulu');
-    return openEtalase();
-  }
-  const p = db.products.find(x => x.id === id) || {};
-  $('mProdTitle').textContent = id ? 'Edit Produk' : 'Tambah Produk Baru';
-  $('pId').value = p.id || '';
-
-  $('pEtalase').innerHTML = db.etalase.map(e =>
-    `<option value="${e.id}">${esc(e.name)}</option>`
-  ).join('');
-  $('pEtalase').value = p.etalaseId || defaultEtalaseId || db.etalase[0].id;
-
-  $('pTitle').value = p.title || '';
-  $('pCat').value = p.cat || '';
-  $('pPrice').value = p.price || '';
-  $('pCap').value = p.cap || '';
-  $('pStatus').value = p.status || 'ready';
-  $('pImg').value = '';
-  tmpImg.pPrev = p.img || '';
-  $('pPrev').src = p.img || '';
-  $('pPrev').style.display = p.img ? 'block' : 'none';
-  $('mProd').classList.add('show');
-}
-
-function saveProd() {
-  const id = +$('pId').value;
-  const obj = {
-    id: id || Date.now(),
-    etalaseId: +$('pEtalase').value,
-    title: $('pTitle').value.trim(),
-    cat: $('pCat').value.trim(),
-    price: +$('pPrice').value,
-    cap: $('pCap').value,
-    status: $('pStatus').value,
-    img: tmpImg.pPrev || ''
-  };
-  if (!obj.title) return showToast('Judul produk wajib diisi!');
-  if (id) {
-    const idx = db.products.findIndex(x => x.id === id);
-    if (idx > -1) db.products[idx] = obj;
-  } else {
-    db.products.unshift(obj);
-  }
-  save();
-  render();
-  closeM('mProd');
-  showToast('Produk berhasil disimpan');
-}
-
-function delProd(id) {
-  askConfirm('Yakin ingin menghapus produk ini?', () => {
-    db.products = db.products.filter(x => x.id !== id);
-    save();
-    render();
-    showToast('Produk dihapus');
-  });
-}
-
-// === CHECKOUT WEBSITE ===
-function openCheckout(prodId) {
-  const p = db.products.find(x => x.id === prodId);
-  if (!p) return;
-  if (!db.payments.length) {
-    return showToast('Metode pembayaran belum diatur oleh admin.');
-  }
-
-  currentCheckoutProdId = prodId;
-  const et = db.etalase.find(e => e.id === p.etalaseId);
-
-  $('checkoutTitle').textContent = 'Checkout Pembayaran Website';
-  $('checkoutStep1').style.display = 'block';
-  $('checkoutStep2').style.display = 'none';
-
-  $('checkoutProdInfo').innerHTML = `
-    <img src="${p.img || ph}" alt="">
-    <div>
-      <div style="font-size:11px;color:var(--muted)">${et ? esc(et.name) : ''}</div>
-      <div style="font-weight:600;font-size:14px">${esc(p.title)}</div>
-      <div class="price" style="font-size:15px">${rp(p.price)}</div>
+    <div class="nav-actions">
+      <span class="admin-pill admin">Admin Aktif</span>
+      <button type="button" class="admin sm" onclick="openProd()">+ Produk</button>
+      <button type="button" class="sec" onclick="openSettingsMenu()">⚙️ Pengaturan <span class="badge-count admin" id="headerOrderBadge">0</span></button>
     </div>
-  `;
+  </div>
+</header>
 
-  $('cBuyerName').value = '';
-  $('cBuyerContact').value = '';
-  $('cNote').value = '';
-  $('cProofImg').value = '';
-  tmpImg.cProofPrev = '';
-  $('cProofPrev').style.display = 'none';
+<main>
+  <div class="toolbar">
+    <div class="tabs" id="etalaseTabs"></div>
+    <div class="toolbar-right">
+      <input class="search" id="q" placeholder="Cari produk di etalase..." oninput="render()">
+      <select class="sort-box" id="sortSelect" onchange="render()">
+        <option value="newest">Urutkan: Terbaru</option>
+        <option value="cheap">Harga: Termurah</option>
+        <option value="expensive">Harga: Termahal</option>
+      </select>
+    </div>
+  </div>
 
-  $('cPaySelect').innerHTML = db.payments.map(y =>
-    `<option value="${y.id}">${esc(y.name)} (${esc(y.num)})</option>`
-  ).join('');
+  <div id="etalaseContainer"></div>
+</main>
 
-  updateCheckoutPay();
-  $('mCheckout').classList.add('show');
-}
+<footer id="footer">© 2026 Etalase Akun</footer>
 
-function updateCheckoutPay() {
-  const payId = +$('cPaySelect').value;
-  const y = db.payments.find(x => x.id === payId);
-  const p = db.products.find(x => x.id === currentCheckoutProdId);
-  if (!y || !p) return;
+<!-- Menu Pengaturan Utama -->
+<div class="modal" id="mSettings">
+  <div class="box wide">
+    <div class="box-head">
+      <h3>⚙️ Pengaturan & Kontrol Website</h3>
+      <button type="button" class="sec sm" onclick="closeM('mSettings')">Tutup</button>
+    </div>
 
-  $('cPayDetails').innerHTML = `
-    <div class="pay-detail-card">
-      <div class="pay-detail-top">
-        ${y.img ? `<img src="${y.img}" onclick="zoom(this.src)" title="Klik untuk memperbesar">` : ''}
-        <div style="flex:1">
-          <div style="font-weight:700;font-size:14px">${esc(y.name)}</div>
-          <div style="font-size:15px;font-weight:700;color:var(--emerald);margin:2px 0">${esc(y.num)}</div>
-          <div style="font-size:12px;color:var(--muted)">a.n. ${esc(y.owner)}</div>
-          <button type="button" class="sec sm" style="margin-top:6px" onclick="copyPayNum(${y.id})">Salin Nomor</button>
+    <div class="notice-warn" id="storageNotice">
+      Info: Browser/viewer HP ini membatasi penyimpanan otomatis. Gunakan tombol <b>Backup Data</b> di bawah agar data perubahan tidak hilang saat aplikasi ditutup.
+    </div>
+
+    <!-- Bagian 1: Login Admin -->
+    <div class="set-card" id="adminLoginSection">
+      <h4>🔐 Akses Admin</h4>
+      <p class="muted-sm">Masuk sebagai admin untuk menambah/mengurangi etalase, mengelola produk, metode pembayaran, dan pesanan.</p>
+      <div class="inline-form">
+        <input type="password" id="loginPass" placeholder="Masukkan password admin..." onkeydown="if(event.key==='Enter')submitLogin()">
+        <button type="button" onclick="submitLogin()">Masuk Admin</button>
+      </div>
+      <div class="hint-sm">Password bawaan: <b>admin123</b></div>
+      <div class="err-text" id="loginErr">Password admin salah!</div>
+    </div>
+
+    <!-- Bagian 2: Panel Kontrol Admin -->
+    <div id="adminPanelSection" style="display:none">
+      <div class="set-card">
+        <h4>
+          <span>✅ Mode Admin Aktif</span>
+          <button type="button" class="red sm" onclick="logoutAdmin()">Logout Admin</button>
+        </h4>
+        <div class="quick-grid">
+          <button type="button" onclick="closeM('mSettings');openEtalase()">+ Tambah Etalase</button>
+          <button type="button" onclick="closeM('mSettings');openProd()">+ Tambah Produk</button>
+          <button type="button" class="sec" onclick="closeM('mSettings');openOrders()">📦 Pesanan Masuk <span class="badge-count" id="ordersBadge">0</span></button>
+          <button type="button" class="sec" onclick="closeM('mSettings');openPayManager()">💳 Metode Pembayaran</button>
         </div>
       </div>
-      <div style="font-size:12px;color:var(--text);margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08)">
-        Total Bayar: <b>${rp(p.price)}</b><br>
-        <span style="color:var(--muted)">${esc(y.cap)}</span>
+
+      <div class="set-card">
+        <h4>🏪 Pengaturan Identitas & Tampilan Toko</h4>
+        <label>Nama Toko / Website</label>
+        <input id="sName" placeholder="Nama toko kamu">
+        <label>Subjudul / Tagline</label>
+        <input id="sTagline" placeholder="Keterangan singkat di bawah nama toko">
+        <label>Teks Footer Bawah</label>
+        <input id="sFoot" placeholder="© 2026 Nama Toko">
+        <label>Warna Aksen Utama (Minimalis)</label>
+        <select id="sAccent">
+          <option value="#6366f1">Indigo Minimalis (Default)</option>
+          <option value="#10b981">Emerald Hijau</option>
+          <option value="#0ea5e9">Sky Biru Modern</option>
+          <option value="#f59e0b">Amber Emas</option>
+          <option value="#ec4899">Rose Pink</option>
+        </select>
+        <label>Ganti Password Admin</label>
+        <input id="sPass" placeholder="Password baru">
+        <div class="row">
+          <button type="button" class="green" onclick="saveSet()">Simpan Pengaturan</button>
+        </div>
+      </div>
+
+      <div class="set-card">
+        <h4>💾 Backup, Restore & Reset Data</h4>
+        <p class="muted-sm">Simpan data produk dan etalase ke file agar aman atau bisa dipindahkan ke perangkat lain.</p>
+        <div class="row" style="padding-top:0">
+          <button type="button" class="sec sm" onclick="backup()">⬇️ Backup (.json)</button>
+          <label class="btn sec sm" style="margin:0">⬆️ Restore (.json)<input type="file" accept=".json" hidden onchange="restore(event)"></label>
+          <button type="button" class="red sm" onclick="resetDefaultData()">Reset Data</button>
+        </div>
       </div>
     </div>
-  `;
-}
 
-function copyPayNum(id) {
-  const y = db.payments.find(x => x.id === id);
-  if (!y) return;
-  copyText(y.num, 'Nomor pembayaran disalin: ' + y.num);
-}
-
-function submitOrder() {
-  const p = db.products.find(x => x.id === currentCheckoutProdId);
-  const y = db.payments.find(x => x.id === +$('cPaySelect').value);
-  const buyerName = $('cBuyerName').value.trim();
-  const buyerContact = $('cBuyerContact').value.trim();
-
-  if (!buyerName) return showToast('Isi nama / username pembeli dulu!');
-  if (!buyerContact) return showToast('Isi email / kontak tujuan pengiriman dulu!');
-
-  const code = 'INV-' + String(Date.now()).slice(-6);
-  const date = new Date().toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
-
-  const order = {
-    id: Date.now(),
-    code,
-    date,
-    productId: p.id,
-    productTitle: p.title,
-    price: p.price,
-    buyerName,
-    buyerContact,
-    payMethod: `${y.name} (${y.num})`,
-    note: $('cNote').value.trim(),
-    proofImg: tmpImg.cProofPrev || '',
-    status: 'pending'
-  };
-
-  db.orders = db.orders || [];
-  db.orders.unshift(order);
-  save();
-  render();
-
-  lastInvoiceText =
-    `STRUK PEMBAYARAN WEBSITE\n` +
-    `Kode Pesanan: ${order.code}\n` +
-    `Tanggal: ${order.date}\n` +
-    `Produk: ${order.productTitle}\n` +
-    `Total: ${rp(order.price)}\n` +
-    `Metode: ${order.payMethod}\n` +
-    `Pembeli: ${order.buyerName} (${order.buyerContact})`;
-
-  $('checkoutTitle').textContent = 'Struk Transaksi Website';
-  $('checkoutStep1').style.display = 'none';
-  $('checkoutStep2').style.display = 'block';
-  $('invoiceDetail').innerHTML = `
-    <div class="invoice-row"><span>Kode Pesanan</span><b>${esc(order.code)}</b></div>
-    <div class="invoice-row"><span>Tanggal</span><span>${esc(order.date)}</span></div>
-    <div class="invoice-row"><span>Produk</span><b>${esc(order.productTitle)}</b></div>
-    <div class="invoice-row"><span>Total Bayar</span><b style="color:var(--emerald)">${rp(order.price)}</b></div>
-    <div class="invoice-row"><span>Metode Bayar</span><span>${esc(order.payMethod)}</span></div>
-    <div class="invoice-row"><span>Pembeli</span><span>${esc(order.buyerName)}</span></div>
-    <div class="invoice-row"><span>Tujuan Kirim</span><span>${esc(order.buyerContact)}</span></div>
-    <div class="invoice-row"><span>Status</span><span style="color:#fcd34d">Menunggu Verifikasi Admin</span></div>
-  `;
-  showToast('Pesanan berhasil dibuat!');
-}
-
-function copyInvoice() {
-  copyText(lastInvoiceText, 'Detail struk berhasil disalin!');
-}
-
-// === KELOLA METODE PEMBAYARAN ===
-function openPayManager() {
-  renderPayMgr();
-  $('mPayMgr').classList.add('show');
-}
-
-function renderPayMgr() {
-  $('payMgrList').innerHTML = db.payments.length
-    ? db.payments.map(y => `
-      <div class="order-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-        <div style="display:flex;gap:12px;align-items:center">
-          ${y.img ? `<img src="${y.img}" style="width:48px;height:48px;border-radius:8px;object-fit:cover">` : ''}
-          <div>
-            <b>${esc(y.name)}</b> • <span style="color:var(--emerald)">${esc(y.num)}</span>
-            <div style="font-size:12px;color:var(--muted)">a.n. ${esc(y.owner)}</div>
-          </div>
-        </div>
-        <div style="display:flex;gap:6px">
-          <button type="button" class="sec sm" onclick="openPayForm(${y.id})">Edit</button>
-          <button type="button" class="red sm" onclick="delPay(${y.id})">Hapus</button>
-        </div>
+    <!-- Bagian 3: Lacak Pesanan (Umum) -->
+    <div class="set-card" style="margin-bottom:0">
+      <h4>🔎 Lacak Status Pesanan Website</h4>
+      <p class="muted-sm">Sudah beli lewat website? Masukkan kode pesanan (contoh: <b>INV-123456</b>) untuk mengecek statusnya.</p>
+      <div class="inline-form">
+        <input id="trackCodeInput" placeholder="Masukkan kode INV-...">
+        <button type="button" class="sec" onclick="trackOrder()">Cek Pesanan</button>
       </div>
-    `).jo
+      <div id="trackResult" style="margin-top:8px"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Konfirmasi -->
+<div class="modal top-layer" id="mConfirm">
+  <div class="box" style="max-width:380px">
+    <div class="box-head">
+      <h3>Konfirmasi</h3>
+      <button type="button" class="sec sm" onclick="closeM('mConfirm')">Batal</button>
+    </div>
+    <p id="confirmMsg" class="muted-desc"></p>
+    <div class="row">
+      <button type="button" class="red" id="confirmYesBtn">Ya, Lanjutkan</button>
+      <button type="button" class="sec" onclick="closeM('mConfirm')">Batal</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Tambah / Edit Etalase -->
+<div class="modal top-layer" id="mEtalase">
+  <div class="box">
+    <div class="box-head">
+      <h3 id="mEtalaseTitle">Tambah Etalase</h3>
+      <button type="button" class="sec sm" onclick="closeM('mEtalase')">Tutup</button>
+    </div>
+    <input type="hidden" id="eId">
+    <label>Nama Etalase</label>
+    <input id="eName" placeholder="Contoh: Etalase Akun ML, Etalase Promo...">
+    <label>Deskripsi Singkat (opsional)</label>
+    <input id="eDesc" placeholder="Keterangan singkat etalase ini">
+    <div class="row">
+      <button type="button" onclick="saveEtalase()">Simpan Etalase</button>
+      <button type="button" class="sec" onclick="closeM('mEtalase')">Batal</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Tambah / Edit Produk -->
+<div class="modal top-layer" id="mProd">
+  <div class="box">
+    <div class="box-head">
+      <h3 id="mProdTitle">Tambah Produk</h3>
+      <button type="button" class="sec sm" onclick="closeM('mProd')">Tutup</button>
+    </div>
+    <input type="hidden" id="pId">
+    <label>Pilih Etalase</label>
+    <select id="pEtalase"></select>
+    <label>Gambar Produk</label>
+    <input type="file" id="pImg" accept="image/*" onchange="loadImg(this,'pPrev')">
+    <img id="pPrev" class="preview" style="display:none" alt="Preview">
+    <label>Judul / Nama Produk</label>
+    <input id="pTitle" placeholder="Contoh: Akun Sultan Skin Lengkap">
+    <label>Label / Kategori</label>
+    <input id="pCat" placeholder="Contoh: Mobile Legends / Game">
+    <label>Harga (Rp)</label>
+    <input id="pPrice" type="number" placeholder="150000">
+    <label>Deskripsi / Spesifikasi</label>
+    <textarea id="pCap" rows="5" placeholder="Tulis detail lengkap produk di sini..."></textarea>
+    <label>Status Stok</label>
+    <select id="pStatus">
+      <option value="ready">Ready (Tersedia)</option>
+      <option value="sold">Sold (Terjual)</option>
+    </select>
+    <div class="row">
+      <button type="button" onclick="saveProd()">Simpan Produk</button>
+      <button type="button" class="sec" onclick="closeM('mProd')">Batal</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Checkout Pembelian Website -->
+<div class="modal" id="mCheckout">
+  <div class="box">
+    <div class="box-head">
+      <h3 id="checkoutTitle">Beli Lewat Website</h3>
+      <button type="button" class="sec sm" onclick="closeM('mCheckout')">Tutup</button>
+    </div>
+    <div id="checkoutStep1">
+      <div class="checkout-summary" id="checkoutProdInfo"></div>
+
+      <label>Nama / Username Pembeli *</label>
+      <input id="cBuyerName" placeholder="Masukkan nama kamu">
+
+      <label>Email / Kontak Tujuan Pengiriman Akun *</label>
+      <input id="cBuyerContact" placeholder="Contoh: nama@email.com atau ID Telegram">
+
+      <label>Pilih Metode Pembayaran *</label>
+      <select id="cPaySelect" onchange="updateCheckoutPay()"></select>
+
+      <div id="cPayDetails"></div>
+
+      <label>Upload Bukti Transfer (opsional, disarankan)</label>
+      <input type="file" id="cProofImg" accept="image/*" onchange="loadImg(this,'cProofPrev')">
+      <img id="cProofPrev" class="preview" style="display:none" alt="Bukti Transfer">
+
+      <label>Catatan Pembayaran (opsional)</label>
+      <input id="cNote" placeholder="Contoh: Transfer a.n. Budi">
+
+      <div class="row">
+        <button type="button" class="green" onclick="submitOrder()">Konfirmasi Pembayaran</button>
+        <button type="button" class="sec" onclick="closeM('mCheckout')">Batal</button>
+      </div>
+    </div>
+
+    <div id="checkoutStep2" style="display:none">
+      <p class="success-title">✓ Pesanan berhasil dicatat di website!</p>
+      <p class="hint-sm">Simpan kode pesanan di bawah ini untuk melacak pesanan di menu Pengaturan.</p>
+      <div class="invoice-box" id="invoiceDetail"></div>
+      <div class="row">
+        <button type="button" onclick="copyInvoice()">Salin Detail Struk</button>
+        <button type="button" class="sec" onclick="closeM('mCheckout')">Selesai</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Kelola Metode Pembayaran -->
+<div class="modal top-layer" id="mPayMgr">
+  <div class="box wide">
+    <div class="box-head">
+      <h3>Metode Pembayaran Website</h3>
+      <button type="button" class="sec sm" onclick="closeM('mPayMgr')">Tutup</button>
+    </div>
+    <p class="muted-sm">Metode pembayaran di bawah ini akan muncul saat pembeli melakukan checkout di website.</p>
+    <button type="button" class="sm" onclick="openPayForm()" style="margin-bottom:14px">+ Tambah Metode Pembayaran</button>
+    <div id="payMgrList"></div>
+  </div>
+</div>
+
+<!-- Modal Form Tambah/Edit Payment -->
+<div class="modal top-layer" id="mPayForm" style="z-index:140">
+  <div class="box">
+    <div class="box-head">
+      <h3>Data Metode Pembayaran</h3>
+      <button type="button" class="sec sm" onclick="closeM('mPayForm')">Tutup</button>
+    </div>
+    <input type="hidden" id="yId">
+    <label>Logo / Gambar QRIS (opsional)</label>
+    <input type="file" id="yImg" accept="image/*" onchange="loadImg(this,'yPrev')">
+    <img id="yPrev" class="preview" style="display:none" alt="QRIS">
+    <label>Nama Metode (QRIS, DANA, BCA, SeaBank...)</label>
+    <input id="yName" placeholder="Contoh: QRIS / DANA">
+    <label>Nomor Rekening / E-Wallet</label>
+    <input id="yNum" placeholder="Contoh: 081234567890">
+    <label>Atas Nama</label>
+    <input id="yOwner" placeholder="Nama pemilik rekening">
+    <label>Instruksi Pembayaran</label>
+    <textarea id="yCap" rows="3" placeholder="Transfer sesuai nominal lalu klik konfirmasi pembayaran di website."></textarea>
+    <div class="row">
+      <button type="button" onclick="savePay()">Simpan</button>
+      <button type="button" class="sec" onclick="closeM('mPayForm')">Batal</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Daftar Pesanan Masuk -->
+<div class="modal top-layer" id="mOrders">
+  <div class="box wide">
+    <div class="box-head">
+      <h3>Pesanan Masuk (Website)</h3>
+      <button type="button" class="sec sm" onclick="closeM('mOrders')">Tutup</button>
+    </div>
+    <div id="ordersList"></div>
+  </div>
+</div>
+
+<!-- Modal Zoom Gambar -->
+<div class="modal top-layer" id="mZoom" style="z-index:150" onclick="closeM('mZoom')">
+  <img id="zImg" class="zoom-img" alt="Zoom">
+</div>
+
+<!-- Toast Notifikasi -->
+<div class="toast" id="toast"></div>
+
+<script src="script.js"></script>
+</body>
+</html>
